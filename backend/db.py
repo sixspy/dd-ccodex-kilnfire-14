@@ -22,9 +22,10 @@ def db_path() -> Path:
 def connect() -> sqlite3.Connection:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
     return conn
 
 
@@ -118,6 +119,7 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
           lock_key TEXT PRIMARY KEY,
           holder TEXT NOT NULL,
           generation INTEGER NOT NULL DEFAULT 1,
+          token TEXT,
           expires_at TEXT
         );
         CREATE TABLE IF NOT EXISTS contention_traces (
@@ -125,6 +127,9 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
           lock_key TEXT NOT NULL,
           actor TEXT NOT NULL,
           result TEXT NOT NULL,
+          token TEXT,
+          attempted_lot_id INTEGER,
+          note TEXT DEFAULT '',
           created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS audit_events (
@@ -163,10 +168,50 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
         );
         """
     )
+    _upgrade_schema(c)
     c.commit()
     if own:
         c.close()
 
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _upgrade_schema(conn: sqlite3.Connection) -> None:
+    """旧库补列 + 唯一正式级闸索引。以幂等 DDL 做冷升级，不丢现网数据。"""
+    cols = _columns(conn, "contention_traces")
+    if "token" not in cols:
+        conn.execute("ALTER TABLE contention_traces ADD COLUMN token TEXT")
+    if "attempted_lot_id" not in cols:
+        conn.execute("ALTER TABLE contention_traces ADD COLUMN attempted_lot_id INTEGER")
+    if "note" not in cols:
+        conn.execute("ALTER TABLE contention_traces ADD COLUMN note TEXT DEFAULT ''")
+    if "lock_generation" not in _columns(conn, "inspect_lots"):
+        conn.execute("ALTER TABLE inspect_lots ADD COLUMN lock_generation INTEGER")
+    if "lock_token" not in _columns(conn, "inspect_lots"):
+        conn.execute("ALTER TABLE inspect_lots ADD COLUMN lock_token TEXT")
+    if "token" not in _columns(conn, "lock_holders"):
+        conn.execute("ALTER TABLE lock_holders ADD COLUMN token TEXT")
+
+    # 唯一正式级闸：同一窑次同一正式等级仅允许一笔正式行。
+    # 这是「无锁禁止双成正式级」在库卷层的最后一道硬闸，不靠页面文案。
+    dup = conn.execute(
+        """
+        SELECT firing_id, grade, COUNT(*) AS c
+        FROM inspect_lots
+        GROUP BY firing_id, grade
+        HAVING c > 1
+        LIMIT 1
+        """
+    ).fetchone()
+    if dup is None:
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_inspect_formal_one
+            ON inspect_lots(firing_id, grade)
+            """
+        )
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:

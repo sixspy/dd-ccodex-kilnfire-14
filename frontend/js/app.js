@@ -1,6 +1,7 @@
 import { createFiringBoard } from "./views/firing_board.js";
 import { createCurveSeal } from "./views/curve_seal.js";
 import { createInspectDesk } from "./views/inspect_desk.js";
+import { createLockDesk } from "./views/lock_desk.js";
 import { createGlazeBatch } from "./views/glaze_batch.js";
 import { createCartLoad } from "./views/cart_load.js";
 import { createWarehouseBay } from "./views/warehouse_bay.js";
@@ -16,6 +17,7 @@ const tabs = [
   { id: "firing", label: "窑次看板" },
   { id: "curve", label: "测温曲线" },
   { id: "inspect", label: "出窑检选" },
+  { id: "locks", label: "争用锁页" },
   { id: "glaze", label: "釉料批次" },
   { id: "cart", label: "窑车装窑" },
   { id: "warehouse", label: "货位仓" },
@@ -63,6 +65,7 @@ createApp({
         case "firing": return createFiringBoard();
         case "curve": return createCurveSeal();
         case "inspect": return createInspectDesk();
+        case "locks": return createLockDesk();
         case "glaze": return createGlazeBatch();
         case "cart": return createCartLoad();
         case "warehouse": return createWarehouseBay();
